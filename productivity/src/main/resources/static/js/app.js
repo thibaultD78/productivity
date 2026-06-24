@@ -41,16 +41,22 @@ async function saveTask(event) {
     const title = document.getElementById('task-title').value;
     const period = document.getElementById('task-period').value;
 
-    // On regarde si la checkbox de suivi du temps est cochée
-    const requiresTimeCheckbox = document.getElementById('task-requires-time');
-    const requiresTime = requiresTimeCheckbox ? requiresTimeCheckbox.checked : false;
+    const requiresTime = document.getElementById('task-requires-time').checked;
+    const hasReward = document.getElementById('task-has-reward').checked;
 
-    // ASTUCE : On stocke l'information "Besoin de temps" dans timeInMinutes (1 = Oui, 0 = Non)
+    // ASTUCE DE MAPPING :
+    // 0 = Tâche normale
+    // 1 = Suivi du temps
+    // 2 = Système de récompense (uniquement si récurrent)
+    let featureType = 0;
+    if (requiresTime) featureType = 1;
+    else if (hasReward && period !== 'ponctuel') featureType = 2;
+
     const newTask = {
         title,
         period,
         done: false,
-        timeInMinutes: requiresTime ? 1 : 0,
+        timeInMinutes: featureType, // On détourne ce champ pour stocker le mode
         date: selectedDateStr
     };
 
@@ -218,6 +224,29 @@ function changeMonth(direction) {
     renderCalendar();
 }
 
+// COUAC RÉGLÉ : Ajout de la fonction calculateStreak qui manquait à l'appel !
+function calculateStreak(task, targetDateStr) {
+    let streak = 0;
+    let checkDate = new Date(targetDateStr);
+
+    while (true) {
+        const checkTime = checkDate.setHours(0,0,0,0);
+
+        const inst = allInstances.find(i => {
+            const instTime = new Date(i.date).setHours(0,0,0,0);
+            return i.taskId == task.id && instTime === checkTime;
+        });
+
+        if (inst && (inst.done === true || inst.done === "true" || inst.done === 1)) {
+            streak++;
+            checkDate.setDate(checkDate.getDate() - 1); // Remonte d'un jour
+        } else {
+            break;
+        }
+    }
+    return streak;
+}
+
 function renderDayTasks() {
     const listDiv = document.getElementById('tasks-list');
     listDiv.innerHTML = "";
@@ -240,25 +269,75 @@ function renderDayTasks() {
         const isDone = instance ? (instance.done === true || instance.done === "true") : false;
         const timeInMinutes = instance ? instance.timeInMinutes : 0;
 
-        // On vérifie si la tâche parente a activé le suivi de temps (1 = Oui, 0 = Non)
+        // Lecture des modes
         const requiresTime = task.timeInMinutes === 1;
+        const hasReward = task.timeInMinutes === 2;
+
+        // Calcul de la série actuelle (streak)
+        let streakCount = 0;
+        if (hasReward) {
+            streakCount = calculateStreak(task, selectedDateStr);
+        }
 
         const item = document.createElement('div');
         item.classList.add('task-item');
+        item.style.flexDirection = "column";
+        item.style.alignItems = "flex-start";
+
+        // Détermination de l'image de récompense à afficher
+        let rewardImageHtml = "";
+        if (hasReward && streakCount > 0) {
+            const imgSrc = `/images/rewards/${streakCount}.png`;
+            rewardImageHtml = `
+                <div class="reward-zone" style="margin-top:10px; padding:10px; background:#f0fdf4; border:1px dashed #22c55e; border-radius:8px; width:100%;">
+                    <span style="color:#15803d; font-weight:bold;">🔥 Série de ${streakCount} jour(s) ! Récompense débloquée :</span>
+                    <div style="margin-top:5px;">
+                        <img src="${imgSrc}" alt="Récompense Jour ${streakCount}" 
+                             class="reward-preview-img"
+                             onerror="this.src='/images/rewards/default.png'; this.onerror=null;" 
+                             onclick="openImageModal('${imgSrc}')"
+                             style="max-width:150px; border-radius:6px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                    </div>
+                </div>
+            `;
+        } else if (hasReward && isDone === false) {
+            rewardImageHtml = `
+                <div style="margin-top:5px; font-size:0.85em; color:var(--text-light)">
+                    🎁 Cochez cette tâche pour continuer votre série d'images !
+                </div>
+            `;
+        }
 
         item.innerHTML = `
-            <div>
-                <div class="task-info">
-                    <input type="checkbox" ${isDone ? 'checked' : ''} onchange="toggleTaskStatus(${task.id}, ${isDone}, ${requiresTime})">
-                    <span style="${isDone ? 'text-decoration: line-through; color: var(--text-light)' : 'font-weight:600'}">${task.title}</span>
+            <div style="display:flex; justify-content:space-between; width:100%; align-items:center;">
+                <div>
+                    <div class="task-info">
+                        <input type="checkbox" ${isDone ? 'checked' : ''} onchange="toggleTaskStatus(${task.id}, ${isDone}, ${requiresTime})">
+                        <span style="${isDone ? 'text-decoration: line-through; color: var(--text-light)' : 'font-weight:600'}">${task.title}</span>
+                    </div>
+                    <div class="task-details">
+                        Type: <b>${task.period}</b> 
+                        ${requiresTime ? `| Temps passé ce jour: <b>${timeInMinutes} mins</b>` : ''}
+                    </div>
                 </div>
-                <div class="task-details">
-                    Type: <b>${task.period}</b> 
-                    ${requiresTime ? `| Temps passé ce jour: <b>${timeInMinutes} mins</b>` : ''}
-                </div>
+                <button style="background-color:#ef4444" onclick="deleteTask(${task.id})">Supprimer</button>
             </div>
-            <button style="background-color:#ef4444" onclick="deleteTask(${task.id})">Supprimer</button>
+            ${rewardImageHtml}
         `;
         listDiv.appendChild(item);
     });
+}
+
+function openImageModal(imgSrc) {
+    let modal = document.getElementById('global-image-modal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'global-image-modal';
+        modal.classList.add('image-modal');
+        modal.onclick = () => modal.style.display = 'none';
+        document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `<img src="${imgSrc}" onerror="this.src='/images/rewards/default.png'; this.onerror=null;">`;
+    modal.style.display = 'flex';
 }
