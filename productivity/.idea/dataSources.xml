@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="DataSourceManagerImpl" format="xml" multifile-model="true">
-    <data-source source="LOCAL" name="productivity@localhost" uuid="7b6c486d-5ee6-46e0-8fc8-453f11abb5c9">
+    <data-source source="LOCAL" name="productivity@localhost [2]" uuid="e15bc57f-594f-402d-a282-afb876f0e80a">
       <driver-ref>mysql.8</driver-ref>
       <synchronize>true</synchronize>
       <jdbc-driver>com.mysql.cj.jdbc.Driver</jdbc-driver>
