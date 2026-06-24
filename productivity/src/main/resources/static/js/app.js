@@ -36,19 +36,23 @@ function showView(viewId) {
     }
 }
 
-function toggleOptionalFields() {
-    const checkbox = document.getElementById('toggle-optional');
-    document.getElementById('optional-fields').style.display = checkbox.checked ? 'block' : 'none';
-}
-
 async function saveTask(event) {
     event.preventDefault();
     const title = document.getElementById('task-title').value;
     const period = document.getElementById('task-period').value;
-    const showOptional = document.getElementById('toggle-optional').checked;
-    const timeInMinutes = showOptional ? parseInt(document.getElementById('task-time').value) : 0;
 
-    const newTask = { title, period, done: false, timeInMinutes: 0, date: selectedDateStr };
+    // On regarde si la checkbox de suivi du temps est cochée
+    const requiresTimeCheckbox = document.getElementById('task-requires-time');
+    const requiresTime = requiresTimeCheckbox ? requiresTimeCheckbox.checked : false;
+
+    // ASTUCE : On stocke l'information "Besoin de temps" dans timeInMinutes (1 = Oui, 0 = Non)
+    const newTask = {
+        title,
+        period,
+        done: false,
+        timeInMinutes: requiresTime ? 1 : 0,
+        date: selectedDateStr
+    };
 
     try {
         const response = await fetch(API_URL, {
@@ -58,13 +62,7 @@ async function saveTask(event) {
         });
 
         if(response.ok) {
-            // Si du temps passé a été saisi dès la création, on l'ajoute dans l'instance du jour
-            if (timeInMinutes > 0) {
-                const createdTask = await response.json();
-                await toggleTaskStatus(createdTask.id, false, timeInMinutes);
-            }
             document.getElementById('task-form').reset();
-            document.getElementById('optional-fields').style.display = 'none';
             await loadDataFromServer();
             showView('day-view');
         }
@@ -73,11 +71,26 @@ async function saveTask(event) {
     }
 }
 
-async function toggleTaskStatus(taskId, currentDone, timeInMinutes) {
+async function toggleTaskStatus(taskId, currentDone, taskRequiresTime) {
     const nextState = !currentDone;
+    let timeInMinutes = 0;
+
+    // Si la tâche passe à "Fait" ET qu'elle demande un suivi du temps
+    if (nextState === true && taskRequiresTime) {
+        const userInput = prompt("Combien de minutes avez-vous passé sur cette tâche aujourd'hui ?", "30");
+
+        // Si l'utilisateur clique sur "Annuler", on stoppe tout
+        if (userInput === null) {
+            renderDayTasks(); // On réaffiche pour décocher la case visuellement
+            return;
+        }
+
+        timeInMinutes = parseInt(userInput) || 0;
+    }
+
     const currentSelectedTime = new Date(selectedDateStr).setHours(0,0,0,0);
 
-    // CORRECTION : On cherche l'instance locale en comparant rigoureusement les dates temporelles
+    // Mise à jour locale (Optimistic UI)
     let instanceLocal = allInstances.find(i => {
         const instTime = new Date(i.date).setHours(0,0,0,0);
         return i.taskId == taskId && instTime === currentSelectedTime;
@@ -85,16 +98,16 @@ async function toggleTaskStatus(taskId, currentDone, timeInMinutes) {
 
     if (instanceLocal) {
         instanceLocal.done = nextState;
+        instanceLocal.timeInMinutes = timeInMinutes;
     } else {
         allInstances.push({
             taskId: Number(taskId),
-            date: selectedDateStr, // On garde la string pour l'envoi API
+            date: selectedDateStr,
             done: nextState,
             timeInMinutes: timeInMinutes
         });
     }
 
-    // On force l'affichage visuel instantané pour le jour actuel
     renderDayTasks();
 
     try {
@@ -111,11 +124,8 @@ async function toggleTaskStatus(taskId, currentDone, timeInMinutes) {
             body: JSON.stringify(updatedData)
         });
 
-        if (!response.ok) {
-            throw new Error("Erreur serveur");
-        }
+        if (!response.ok) throw new Error("Erreur serveur");
 
-        // On rafraîchit proprement les données depuis le serveur pour valider la BDD
         const resInstances = await fetch(`${API_URL}/instances`);
         const freshInstances = await resInstances.json();
         allInstances = freshInstances.map(inst => ({
@@ -124,9 +134,9 @@ async function toggleTaskStatus(taskId, currentDone, timeInMinutes) {
             done: inst.done === true || inst.done === 1 || inst.done === "true"
         }));
 
+        renderDayTasks();
     } catch (error) {
-        console.error("Erreur de synchronisation :", error);
-        alert("Erreur de sauvegarde, retour à l'état précédent.");
+        console.error(error);
         await loadDataFromServer();
         renderDayTasks();
     }
@@ -193,13 +203,10 @@ function renderCalendar() {
                 ${dayTasksCount > 0 ? `${dayTasksCount} tâche(s)` : ''}
             </div>
         `;
-        dayCell.onclick = async () => { // On ajoute async ici
+        dayCell.onclick = async () => {
             selectedDateStr = dStr;
             document.getElementById('day-title').innerText = `Tâches du ${day} ${monthNames[month]} ${year}`;
-
-            // SOLUTION : On recharge les données de la BDD pour être SÛR d'avoir les statuts à jour (les 1 et les 0)
             await loadDataFromServer();
-
             showView('day-view');
         };
         grid.appendChild(dayCell);
@@ -222,11 +229,9 @@ function renderDayTasks() {
         return;
     }
 
-    // On prépare le timestamp du jour sélectionné (sans les heures) pour une comparaison parfaite
     const selectedTime = new Date(selectedDateStr).setHours(0,0,0,0);
 
     filtered.forEach(task => {
-        // CORRECTION : On compare les dates en passant par des objets Date neutres
         const instance = allInstances.find(i => {
             const instTime = new Date(i.date).setHours(0,0,0,0);
             return i.taskId == task.id && instTime === selectedTime;
@@ -235,17 +240,21 @@ function renderDayTasks() {
         const isDone = instance ? (instance.done === true || instance.done === "true") : false;
         const timeInMinutes = instance ? instance.timeInMinutes : 0;
 
+        // On vérifie si la tâche parente a activé le suivi de temps (1 = Oui, 0 = Non)
+        const requiresTime = task.timeInMinutes === 1;
+
         const item = document.createElement('div');
         item.classList.add('task-item');
 
         item.innerHTML = `
             <div>
                 <div class="task-info">
-                    <input type="checkbox" ${isDone ? 'checked' : ''} onchange="toggleTaskStatus(${task.id}, ${isDone}, ${timeInMinutes})">
+                    <input type="checkbox" ${isDone ? 'checked' : ''} onchange="toggleTaskStatus(${task.id}, ${isDone}, ${requiresTime})">
                     <span style="${isDone ? 'text-decoration: line-through; color: var(--text-light)' : 'font-weight:600'}">${task.title}</span>
                 </div>
                 <div class="task-details">
-                    Type: <b>${task.period}</b> | Temps passé: <b>${timeInMinutes} mins</b>
+                    Type: <b>${task.period}</b> 
+                    ${requiresTime ? `| Temps passé ce jour: <b>${timeInMinutes} mins</b>` : ''}
                 </div>
             </div>
             <button style="background-color:#ef4444" onclick="deleteTask(${task.id})">Supprimer</button>
