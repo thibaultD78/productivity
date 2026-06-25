@@ -1,19 +1,12 @@
 package com.company.logistics.productivity;
 
-import com.company.logistics.productivity.Task;
-import com.company.logistics.productivity.TaskInstance;
-import com.company.logistics.productivity.TaskRepository;
-import com.company.logistics.productivity.TaskInstanceRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
-import java.util.Map;
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
-
-
-import java.time.LocalDate;
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/tasks")
@@ -31,16 +24,20 @@ public class TaskController {
         return taskRepository.findAll();
     }
 
-    // 1. CORRECTION ICI : On doit renvoyer le taskId de la tâche, pas l'id de l'instance !
+    /**
+     * Récupère toutes les instances historiques de tâches.
+     * Cette méthode mappe manuellement les entités Hibernate vers une structure Map JSON standard
+     * afin d'extraire proprement la relation 'taskId' sans exposer les Proxies ou provoquer
+     * d'erreurs de sérialisation cyclique.
+     *
+     * @return Une liste de structures clés/valeurs représentant l'état des tâches par date.
+     */
     @GetMapping("/instances")
     public List<Map<String, Object>> getAllInstances() {
         return taskInstanceRepository.findAll().stream().map(instance -> {
             Map<String, Object> map = new HashMap<>();
             map.put("id", instance.getId());
-
-            // CORRECTION : On passe par getTask() pour récupérer l'ID en toute sécurité
             map.put("taskId", instance.getTask() != null ? instance.getTask().getId() : null);
-
             map.put("date", instance.getDate().toString());
             map.put("done", instance.getDone());
             map.put("timeInMinutes", instance.getTimeInMinutes());
@@ -48,7 +45,22 @@ public class TaskController {
         }).collect(Collectors.toList());
     }
 
-    // 2. Mise à jour de la route pour créer des lignes distinctes
+    /**
+     * Met à jour ou crée le statut d'une tâche récurrente pour une date spécifique.
+     * * Cette méthode vérifie d'abord si un enregistrement existe déjà en base de données pour
+     * le combo (tâche, date).
+     * - Si l'instance n'existe pas, un nouvel objet TaskInstance est instancié SANS forcer d'ID,
+     * permettant à Hibernate d'exécuter un INSERT propre (génération de clé automatique).
+     * - Si elle existe, l'objet est mis à jour (exécution d'un UPDATE).
+     *
+     * Le champ 'timeInMinutes' est utilisé de manière hybride selon la configuration de la tâche
+     * parente (suivi du temps minuté ou déclenchement du système d'images récompenses).
+     *
+     * @param id L'identifiant de la tâche parente.
+     * @param dateStr La date ciblée au format ISO (AAAA-MM-JJ).
+     * @param payload Corps de la requête contenant les clés "done" (Boolean) et/ou "timeInMinutes" (Number).
+     * @return La map de l'instance sauvegardée nettoyée pour traitement synchrone côté JavaScript.
+     */
     @PutMapping("/{id}/date/{dateStr}")
     public Map<String, Object> updateTaskStatusForDate(
             @PathVariable Long id,
@@ -60,21 +72,19 @@ public class TaskController {
         Task parentTask = taskRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Tâche introuvable avec l'id : " + id));
 
-        // Recherche de l'instance existante
         TaskInstance instance = taskInstanceRepository.findByTaskIdAndDate(id, targetDate)
                 .orElse(null);
 
-        // Si l'instance n'existe pas pour ce jour précis, on crée un tout nouvel objet
         if (instance == null || !targetDate.equals(instance.getDate())) {
             instance = new TaskInstance();
-            // On NE touche PAS à instance.setId(), la BDD va l'auto-incrémenter
             instance.setDate(targetDate);
-            instance.setTask(parentTask); // Lie l'instance à la tâche parente
+            instance.setTask(parentTask);
         }
 
         if (payload.containsKey("done")) {
             instance.setDone((Boolean) payload.get("done"));
         }
+
         if (payload.containsKey("timeInMinutes")) {
             Number timeNum = (Number) payload.get("timeInMinutes");
             instance.setTimeInMinutes(timeNum != null ? timeNum.intValue() : 0);
@@ -82,10 +92,9 @@ public class TaskController {
 
         TaskInstance saved = taskInstanceRepository.save(instance);
 
-        // Construction de la réponse pour le JavaScript
         Map<String, Object> response = new HashMap<>();
         response.put("id", saved.getId());
-        response.put("taskId", parentTask.getId()); // Renvoie l'ID de la tâche parente
+        response.put("taskId", parentTask.getId());
         response.put("date", saved.getDate().toString());
         response.put("done", saved.getDone());
         response.put("timeInMinutes", saved.getTimeInMinutes());
